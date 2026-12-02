@@ -7,7 +7,7 @@ roots <- c("Seurat","SeuratObject","shiny","miniUI","plotly","htmlwidgets","Seur
            "destiny","ComplexHeatmap","circlize","blosc","RBioFormats","ggrastr","lmtest",
            "fitdistrplus","ape","rsvd","jsonlite","data.table","sp","tcltk","RcppEigen",
            "RcppProgress","RcppHNSW","RANN","RcppAnnoy","png","ragg")
-stopifnot(getRversion() == "4.6.1", packageVersion("Seurat") == "6.0.0",
+stopifnot(getRversion() == "4.6.2", packageVersion("Seurat") == "6.0.1",
           packageVersion("SeuratObject") == "5.4.0", all(roots %in% rownames(db)))
 deps <- tools::package_dependencies(roots, db=db, which=c("Depends","Imports","LinkingTo"), recursive=TRUE)
 keys <- intersect(rownames(db), unique(c(roots, unlist(deps, use.names=FALSE))))

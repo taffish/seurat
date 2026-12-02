@@ -1,14 +1,14 @@
 # seurat
 
-`seurat` packages [Seurat](https://satijalab.org/seurat/) 6.0.0 for TAFFISH:
+`seurat` packages [Seurat](https://satijalab.org/seurat/) 6.0.1 for TAFFISH:
 an R runtime for single-cell analysis, with upstream browser gadgets and
 explicitly installed, reusable SeuratData datasets.
 
 Package identity:
 
 - name: `seurat`; command: `taf-seurat`; kind: `tool`
-- TAFFISH version: `6.0.0-r1`
-- image: `ghcr.io/taffish/seurat:6.0.0-r1`
+- TAFFISH version: `6.0.1-r1`
+- image: `ghcr.io/taffish/seurat:6.0.1-r1`
 - default command: `Rscript`; automatic command mode: enabled
 - native platform: `linux/amd64`
 - packaging license: Apache-2.0; upstream Seurat: MIT + file LICENSE
@@ -20,10 +20,11 @@ analysis pipeline. Your script chooses the input, parameters and outputs.
 It includes a foreground launcher for Seurat's own Shiny gadgets; RStudio
 Server is neither needed nor included.
 
-[Seurat 6.0.0](https://github.com/satijalab/seurat/releases/tag/v6.0.0)
-adds scSLIDE-related methods and 10x Atera spatial input. Existing R scripts
-can still use the RNA, SCT, BPCells and plotting entrypoints below. The
-major version changes upstream APIs; record the Seurat version with outputs.
+[Seurat 6.0.1](https://github.com/satijalab/seurat/releases/tag/v6.0.1)
+fixes Atera segmentation coordinates read from padded Zarr v2 chunks and an
+Eigen 5 compilation warning. It retains the Seurat 6 scSLIDE-related methods
+and 10x Atera input. Existing R scripts can use the RNA, SCT, BPCells and
+plotting entrypoints below; record the actual Seurat version with outputs.
 
 ## Scope
 
@@ -47,9 +48,9 @@ second full R installation.
 
 | Component | Source or identity |
 | --- | --- |
-| Official Seurat library | `satijalab/seurat:6.0.0@sha256:9cd7b1ae30adb89f5879c8cf36b6d3a2aa3586bdee81280edabb9349815960f7` |
-| Runtime | `rocker/r-ver:4.6.1@sha256:780bc87219250a6dfffef6c812999731986fd94d8d5f7e572d1157c923d1b4bb`; R 4.6.1, SeuratObject 5.4.0, uwot 0.2.5 |
-| Atera R bridge | [Bioconductor RBioFormats 1.12.0](https://bioconductor.org/packages/3.23/bioc/html/RBioFormats.html), GPL-3; source SHA256 `1f500fae0c0dc15e3b38d6a48ddea1868248e6685b9e21967fee6a313f6a961f` |
+| Official Seurat library | `satijalab/seurat:6.0.1@sha256:663bcf4c07ee614eef580936d6e250e97368655e5250788214636b4d3ba5c3f0` |
+| Runtime | `rocker/r-ver:4.6.2@sha256:b344cf44c8cfb787d9e091cb88a9694fbc771e7600edaa7b545030babfc05bf3`; R 4.6.2, SeuratObject 5.4.0, uwot 0.2.5 |
+| Atera R bridge | [Bioconductor RBioFormats 1.14.0](https://bioconductor.org/packages/3.24/bioc/html/RBioFormats.html), GPL-3; source SHA256 `f9a6b7574976c5380f94fbd25df7123ca3f5d82597f7710f56b0544880e87c7d` |
 | Java reader | [OME Bio-Formats 8.5.0](https://downloads.openmicroscopy.org/bio-formats/8.5.0/), official GPL distribution; JAR SHA256 `c6e60665d53a334b66e4d635340151f403dfe57a64704c573dd4c03b873befb9` |
 
 [The downstream loader patch](docker/rbioformats-offline.patch) changes the
@@ -59,11 +60,13 @@ fails if missing. The actual reader, pixel decoding and Seurat algorithms are
 not patched. The upstream JAR retains its internal notices; corresponding
 [OME sources](https://github.com/ome/bioformats/tree/v8.5.0), patched RBioFormats
 source and the applied diff are identifiable from the image provenance.
-Ubuntu packages are resolved from live Noble mirrors; a digest or source hash
+Ubuntu packages are resolved from live Resolute mirrors; a digest or source hash
 guarantees identity, not continued availability of upstream packages.
-The native amd64 runtime is 3,334,390,588 bytes (3.11 GiB by Docker inspect);
-the compressed Apptainer SIF is 1,135,435,776 bytes (1.06 GiB). These measurements
-include Java and the bundled reader, not separately installed SeuratData packages.
+The native amd64 image is 3,695,355,055 bytes (about 3.44 GiB); its validated
+Apptainer SIF is 1,246,105,600 bytes (about 1.16 GiB). These include Java and
+the bundled reader, not separately installed SeuratData packages. The selected
+R library closure is retained for the capabilities listed above; build caches,
+source archives and development headers are excluded from that exported closure.
 Use the packaged runtime for analysis, not for compiling additional R packages.
 
 ### Local Atera morphology
@@ -316,7 +319,11 @@ downloads where supported, verifies archive checksums, records downloaded
 SHA256 and builds an installed file inventory. Private staging and an atomic
 `current` pointer preserve the last completed snapshot on failure. Repeating
 a verified selection is idempotent; adding a member preserves previous
-members. A lock prevents concurrent writers.
+members. A lock prevents concurrent writers. Rollback removes only a directory
+acquired by that transaction. If a parent or staging identity changes, cleanup
+fails and retains the affected paths for diagnosis; it does not follow the new
+path or remove older staging directories. Restore the original layout before
+retrying, and do not blindly remove lock or recovery files.
 
 `verify` checks identities and file hashes, not mere directory existence.
 Corruption fails verification; `--force` permits an explicit administrator-led
@@ -379,6 +386,13 @@ Stop the attached service with Ctrl-C. For Apptainer, a TERM sent only to an
 outer foreground terminal client is not equivalent to interrupting the attached
 session.
 
+Closing an output pipe does not bypass process or temporary-directory cleanup.
+A process-stop timeout or cleanup error returns failure instead of a success
+banner. Changed parent/child directory identities are not followed or deleted;
+the private diagnostic log and affected runtime paths are retained. Inspect
+them and the owned process/port state before retrying, rather than deleting a
+path merely because its name starts with `seurat-gadget-`.
+
 ### Development entrypoint
 
 For a short standalone HTML export, save the `hover.R` example from
@@ -391,16 +405,16 @@ taf run -b docker -- Rscript hover.R
 This one-shot command writes a standalone file. The long-running browser
 gadget has a different lifecycle.
 
-With TAFFISH 0.11.0, `taf run` buffers the long-running GUI's output instead
+With TAFFISH 0.12.0, `taf run` buffers the long-running GUI's output instead
 of reliably showing the startup card immediately. It is not a supported
 foreground GUI entrypoint for this release. From this app's source directory,
 build first and use the generated wrapper (with `gadget.R` in that directory):
 
 ```sh
 taf build
-TAFFISH_CONTAINER_BACKEND=docker TAFFISH_DOCKER_RUN_ARGS='-p 127.0.0.1:8787:8787' target/taf-seurat-v6.0.0-r1 seurat-gadget --script gadget.R --bind 0.0.0.0
-TAFFISH_CONTAINER_BACKEND=podman TAFFISH_PODMAN_RUN_ARGS='-p 127.0.0.1:8787:8787' target/taf-seurat-v6.0.0-r1 seurat-gadget --script gadget.R --bind 0.0.0.0
-TAFFISH_CONTAINER_BACKEND=apptainer target/taf-seurat-v6.0.0-r1 seurat-gadget --script gadget.R --bind 127.0.0.1 --port 8787
+TAFFISH_CONTAINER_BACKEND=docker TAFFISH_DOCKER_RUN_ARGS='-p 127.0.0.1:8787:8787' target/taf-seurat-v6.0.1-r1 seurat-gadget --script gadget.R --bind 0.0.0.0
+TAFFISH_CONTAINER_BACKEND=podman TAFFISH_PODMAN_RUN_ARGS='-p 127.0.0.1:8787:8787' target/taf-seurat-v6.0.1-r1 seurat-gadget --script gadget.R --bind 0.0.0.0
+TAFFISH_CONTAINER_BACKEND=apptainer target/taf-seurat-v6.0.1-r1 seurat-gadget --script gadget.R --bind 127.0.0.1 --port 8787
 ```
 
 The same localhost/SSH and trusted-script rules apply. This frontend boundary
@@ -440,7 +454,7 @@ shell PID is not a supported service-manager stop contract.
   coordinate BLAS/future pools. Prefer native amd64 Linux for large jobs.
 - **Special shell characters:** this is a shell-native wrapper, not an
   arbitrary-text serialization API. Put complex expressions and text in an R
-  script or data file. With TAFFISH 0.11.0, avoid literal double quotes in the
+  script or data file. With TAFFISH 0.12.0, avoid literal double quotes in the
   working-directory path; automatic working-directory binds do not reliably
   escape them. Shell-control characters can select a shell heredoc path, so a
   single shell-quoting pass does not guarantee that dollar signs stay literal.
@@ -451,9 +465,27 @@ shell PID is not a supported service-manager stop contract.
 threading, SCT, file IO, BPCells and standalone plotting. The manifest adds
 scSLIDE methods, Atera counts/coordinates, lossless 8/16-bit JPEG2000 OME-TIFF
 pyramids (every pixel in two channels/resolutions, crop and missing channel),
-resource and GUI lifecycle tests. Full tests run outside Docker build; the
+Zarr C/F padded edges and row subsets, resource and GUI lifecycle tests, and
+packaging-only cleanup fault injection. Full tests run outside Docker build; the
 build itself checks identity/import and a tiny normalization only. These are
 packaging checks, not scientific validation of a dataset.
+
+The 6.0.1-r1 candidate was built and tested natively on the amd64 Linux xjp
+runner with Docker, Podman and Apptainer. All 252 exact manifest checks passed:
+Docker and Podman each ran normal, non-root read-only and read-only-root
+matrices; Apptainer used a verified SIF from the same image content. Two
+additional checks confirmed nonzero UID and no DAC-bypass capabilities.
+Actual wrappers passed 196 analysis, resource and GUI integration checks,
+including a fixed `pbmc3k@3.1.4` installation, interruption, recovery,
+idempotency, corrupt-root rejection and read-only reuse. This does not certify
+every catalog member, a production site installation or a scientific study.
+
+Each backend's browser gadget changed the feature to CD14 and saved its
+returned plot after Done; the saved RDS was reopened and checked. The final
+standalone HoverLocator file passed direct offline display, hover, zoom/reset,
+PNG export and narrow-window review. Generated PNG/PDF outputs were inspected.
+The current frontend limitations described above remain explicit; the
+installed-wrapper path, not a buffered long-running `taf run`, is supported.
 
 ## License and Citation
 
@@ -463,7 +495,10 @@ record package license metadata. RcppThread is retained from the fixed official 
 its license intact. Fixed-catalog datasets are CC BY 4.0 and require their
 own attribution; no upstream scientific source or license text is patched.
 
-Use `citation("Seurat")` in the running version. For the v5 methods cite Hao et al., *Dictionary learning for integrative,
+Use `citation("Seurat")` in the running version. The v6 citation is Jiang et al.,
+*Reconstructing developmental and disease progression with sample-level embeddings*,
+Cell (2026), [DOI: 10.1016/j.cell.2026.10.018](https://doi.org/10.1016/j.cell.2026.10.018).
+For the v5 methods cite Hao et al., *Dictionary learning for integrative,
 multimodal and scalable single-cell analysis*, Nature Biotechnology (2023),
 [DOI: 10.1038/s41587-023-01767-y](https://doi.org/10.1038/s41587-023-01767-y).
 See [official installation guidance](https://satijalab.org/seurat/)

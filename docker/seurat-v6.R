@@ -1,6 +1,6 @@
 # Public APIs on arbitrary generated numbers. No external references or samples.
 suppressPackageStartupMessages(library(Seurat))
-stopifnot(as.character(packageVersion("Seurat")) == "6.0.0")
+stopifnot(as.character(packageVersion("Seurat")) == "6.0.1")
 setThreads(1L, verbose=FALSE)
 future::plan(future::sequential)
 set.seed(17)

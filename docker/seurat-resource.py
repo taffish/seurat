@@ -21,6 +21,8 @@ import urllib.error
 import urllib.request
 import uuid
 
+from seurat_paths import PinnedDirectory
+
 CATALOG_ID = "seurat-data-20261004"
 CATALOG_SHA256 = "d7e5103be5bf79321ac591faa2ae6caa059676a787dc305a0ff1391129e3e928"
 SCHEMA = "taffish.seurat.resources.v1"
@@ -261,6 +263,11 @@ def install_lock(root):
 
 def download(member, cache, force=False, opener=urllib.request.urlopen):
     """只下载catalog的HTTPS来源；测试可注入本地响应，不放宽公开URL/checksum。"""
+    with contextlib.closing(PinnedDirectory(cache)) as guard:
+        return _download(member, cache, guard, force=force, opener=opener)
+
+
+def _download(member, cache, guard, force=False, opener=urllib.request.urlopen):
     name = f"{member['package']}_{member['version']}_{member['md5']}.tar.gz"
     completed = cache / name
     partial = cache / (name + ".part")
@@ -274,9 +281,9 @@ def download(member, cache, force=False, opener=urllib.request.urlopen):
             return completed
         if not force:
             raise ResourceError("corrupt cached resource archive; --force explicitly discards this selected archive")
-        completed.unlink()
+        guard.remove(completed.name, guard.child_identity(completed.name))
     if force and partial.exists():
-        partial.unlink()
+        guard.remove(partial.name, guard.child_identity(partial.name))
     if not member["url"].startswith("https://seurat.nygenome.org/src/contrib/"):
         raise ResourceError("resource source is outside the fixed official HTTPS repository")
     available_space(cache, 5 * (member["bytes"] or RESERVE) + RESERVE)
@@ -284,10 +291,11 @@ def download(member, cache, force=False, opener=urllib.request.urlopen):
     for attempt in range(3):
         # HTTP在最后一个数据块后断开时，完整.part可直接校验复用，避免Range=EOF的416。
         if partial.exists() and digest(partial, "md5") == member["md5"]:
-            os.replace(partial, completed)
+            guard.check()
+            os.replace(partial.name, completed.name, src_dir_fd=guard.fd, dst_dir_fd=guard.fd)
             return completed
         offset = partial.stat().st_size if partial.exists() else 0
-        request = urllib.request.Request(member["url"], headers={"User-Agent": "TAFFISH-Seurat-resource/6.0.0", **({"Range": f"bytes={offset}-"} if offset else {})})
+        request = urllib.request.Request(member["url"], headers={"User-Agent": "TAFFISH-Seurat-resource/6.0.1", **({"Range": f"bytes={offset}-"} if offset else {})})
         try:
             with opener(request, timeout=60) as response:
                 if not response.geturl().startswith("https://seurat.nygenome.org/src/contrib/"):
@@ -300,7 +308,10 @@ def download(member, cache, force=False, opener=urllib.request.urlopen):
                 length = response.headers.get("Content-Length")
                 if length:
                     available_space(cache, 5 * (int(length) + (offset if resumed else 0)) + RESERVE)
-                with partial.open("ab" if resumed else "wb") as output:
+                guard.check()
+                fd = os.open(partial.name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW |
+                             (os.O_APPEND if resumed else os.O_TRUNC), 0o600, dir_fd=guard.fd)
+                with os.fdopen(fd, "ab" if resumed else "wb") as output:
                     for chunk in iter(lambda: response.read(1024 * 1024), b""):
                         available_space(cache, RESERVE + len(chunk))
                         output.write(chunk)
@@ -308,7 +319,8 @@ def download(member, cache, force=False, opener=urllib.request.urlopen):
                     os.fsync(output.fileno())
             if digest(partial, "md5") != member["md5"]:
                 raise ResourceError("downloaded resource checksum mismatch; partial retained for diagnosis, use --force to restart")
-            os.replace(partial, completed)
+            guard.check()
+            os.replace(partial.name, completed.name, src_dir_fd=guard.fd, dst_dir_fd=guard.fd)
             return completed
         except ResourceError:
             raise
@@ -367,8 +379,11 @@ def install(root, members, catalog, force=False, downloader=download, installer=
     original_umask = os.umask(0o022)
     stage = None
     new_link = None
+    root_guard = revisions_guard = None
+    stage_identity = link_identity = None
     try:
         with install_lock(root):
+            root_guard = PinnedDirectory(root)
             existing = []
             snapshot = None
             if (root / "current").exists() or (root / "current").is_symlink():
@@ -400,7 +415,9 @@ def install(root, members, catalog, force=False, downloader=download, installer=
             if not revisions.is_dir() or st.st_uid != os.getuid() or st.st_mode & 0o022:
                 raise ResourceError("snapshots must be a directory writable only by the installer")
             with finish_step():
+                revisions_guard = PinnedDirectory(revisions)
                 stage = Path(tempfile.mkdtemp(prefix=".staging-", dir=revisions))
+                stage_identity = revisions_guard.child_identity(stage.name)
             library = stage / "library"
             if snapshot:
                 size = sum(x["bytes"] for x in receipt["inventory"].values())
@@ -436,10 +453,13 @@ def install(root, members, catalog, force=False, downloader=download, installer=
             verify_snapshot(stage, catalog)
             final = revisions / uuid.uuid4().hex
             with finish_step():
+                root_guard.check()
+                revisions_guard.check()
                 # Never clean a proposed name unless this transaction actually acquired it.
                 candidate_link = root / (".current-" + uuid.uuid4().hex)
                 candidate_link.symlink_to(final.relative_to(root))
                 new_link = candidate_link
+                link_identity = root_guard.child_identity(new_link.name)
                 os.rename(stage, final)
                 stage = final
                 os.replace(new_link, root / "current")
@@ -450,11 +470,24 @@ def install(root, members, catalog, force=False, downloader=download, installer=
             return verified
     finally:
         with finish_step():
-            if new_link is not None:
-                new_link.unlink(missing_ok=True)
-            if stage is not None and stage.is_dir() and not stage.is_symlink():
-                shutil.rmtree(stage)
-            os.umask(original_umask)
+            errors = []
+            try:
+                for guard, path, expected, tree in (
+                    (root_guard, new_link, link_identity, False),
+                    (revisions_guard, stage, stage_identity, True),
+                ):
+                    if path is not None:
+                        try:
+                            guard.remove(path.name, expected, tree=tree)
+                        except OSError as error:
+                            errors.append(str(error))
+            finally:
+                for guard in (revisions_guard, root_guard):
+                    if guard is not None:
+                        guard.close()
+                os.umask(original_umask)
+            if errors:
+                raise ResourceError("transaction cleanup failed; old resources retained: " + "; ".join(errors))
 
 
 def main(argv=None):
@@ -507,10 +540,12 @@ def main(argv=None):
                     regular(item)
                     if item.stat().st_uid != os.getuid() or not re.fullmatch(r"[A-Za-z0-9.]+_[0-9.]+_[0-9a-f]{32}\.tar\.gz(?:\.part)?", item.name):
                         raise ResourceError("unrecognized cache entry; refusing cleanup")
-                for item in files:
-                    if not args.dry_run:
-                        item.unlink()
-                    print(("Would remove " if args.dry_run else "Removed ") + str(item))
+                with contextlib.closing(PinnedDirectory(cache)) as guard:
+                    identities = {item.name: guard.child_identity(item.name) for item in files}
+                    for item in files:
+                        if not args.dry_run:
+                            guard.remove(item.name, identities[item.name])
+                        print(("Would remove " if args.dry_run else "Removed ") + str(item))
         return 0
     except (ResourceError, OSError, ValueError, tarfile.TarError) as exc:
         print(f"seurat-resource: {exc}", file=sys.stderr)

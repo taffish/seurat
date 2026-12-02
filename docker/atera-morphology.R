@@ -4,7 +4,7 @@ future::plan(future::sequential)
 fixture <- commandArgs(TRUE)[1L]
 if (is.na(fixture)) fixture <- "/opt/seurat/share/testdata/atera"
 stopifnot(identical(as.character(RBioFormats::BioFormats.version()),"8.5.0"),
-          as.character(packageVersion("RBioFormats")) == "1.12.0")
+          as.character(packageVersion("RBioFormats")) == "1.14.0")
 expected <- function(k, l, x, y) outer(x-1L,y-1L,
     if (k == 0L) function(x,y) 8 + 2*x + 3*y + 13*(l-1)
     else function(x,y) 40000 + 17*x + 31*y + 301*(l-1))

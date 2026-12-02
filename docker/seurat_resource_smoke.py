@@ -106,7 +106,7 @@ def run(unit=False):
         bundled_packages = MODULE_PATH.with_name("seurat-resource-PACKAGES")
     assert bundled_packages.read_text() == normalized_packages
     with tempfile.TemporaryDirectory(prefix="taf-seurat-resource-") as temp:
-        temporary = Path(temp)
+        temporary = Path(temp).resolve()
         assert stat.S_IMODE(temporary.stat().st_mode) == 0o700
         plan_root = temporary / "must not be created"
         command = [sys.executable, str(MODULE_PATH), "install", "--dataset", "pbmc3k@3.1.4", "--resource-root", str(plan_root), "--dry-run"]

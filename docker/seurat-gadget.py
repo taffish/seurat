@@ -16,8 +16,32 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, "/opt/seurat")
+from seurat_paths import PinnedDirectory
 
-VERSION = "6.0.0-r1"
+OUTPUT_FAILED = False
+
+
+def emit(message, *, error=False):
+    """A closed output sink must never interrupt process or endpoint cleanup."""
+    global OUTPUT_FAILED
+    try:
+        print(message, file=sys.stderr if error else sys.stdout, flush=True)
+        return True
+    except (OSError, ValueError):
+        OUTPUT_FAILED = True
+        # Python flushes standard streams again at interpreter shutdown. A
+        # pending BrokenPipeError would otherwise replace our exit code by 120.
+        sink = sys.stderr if error else sys.stdout
+        try:
+            with open(os.devnull, "wb") as null:
+                os.dup2(null.fileno(), sink.fileno())
+        except (OSError, ValueError):
+            pass
+        return False
+
+
+VERSION = "6.0.1-r1"
 SERVER = Path("/opt/seurat/seurat_gadget_server.R")
 
 
@@ -93,7 +117,7 @@ class StopRequest:
             message = "Seurat gadget is stopping ({}).\n".format(signal.Signals(signum).name)
             try:
                 os.write(sys.stdout.fileno(), message.encode())
-            except OSError:
+            except (OSError, ValueError):
                 pass
 
 
@@ -127,17 +151,20 @@ def stop_child(child):
             except ProcessLookupError:
                 pass
     child.wait(timeout=3)
+    deadline = time.monotonic() + 3
+    while group_exists(pgid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if group_exists(pgid):
+        raise RuntimeError("isolated R/Shiny process group did not stop; diagnostics retained")
 
 
-def log_tail(path):
+def log_tail(path, guard=None, expected=None):
     try:
-        with path.open(errors="replace") as stream:
+        with (guard.open_regular(path.name, expected) if guard else path.open(errors="replace")) as stream:
             lines = collections.deque(stream, maxlen=60)
-        print("--- Seurat R/Shiny log (last 60 lines) ---", file=sys.stderr, flush=True)
-        sys.stderr.writelines(lines)
-        sys.stderr.flush()
+        emit("--- Seurat R/Shiny log (last 60 lines) ---\n" + "".join(lines), error=True)
     except OSError as error:
-        print("Cannot read internal log: {}".format(error), file=sys.stderr, flush=True)
+        emit("Cannot read internal log: {}".format(error), error=True)
 
 
 def service_ready(opener, port, marker):
@@ -155,6 +182,8 @@ def service_ready(opener, port, marker):
 
 
 def main():
+    global OUTPUT_FAILED
+    OUTPUT_FAILED = False
     args = parse_args()
     if not SERVER.is_file():
         print("seurat-gadget: missing installed R launcher: {}".format(SERVER), file=sys.stderr)
@@ -168,17 +197,22 @@ def main():
     child = None
     root = None
     log = None
+    guard = None
+    owned = {}
+    log_identity = None
     result = 1
     try:
         # Reject an occupied endpoint without touching or stopping its owner.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind((args.bind, args.port))
-        root = Path(tempfile.mkdtemp(prefix="seurat-gadget-"))
+        root = Path(tempfile.mkdtemp(prefix="seurat-gadget-")).resolve(strict=True)
+        guard = PinnedDirectory(root)
         private = {}
         for name in ("tmp", "home", "cache", "config"):
             private[name] = root / name
             private[name].mkdir(mode=0o700)
+            owned[name] = guard.child_identity(name)
         log = root / "server.log"
         marker = root / "started"
         environment = os.environ.copy()
@@ -192,13 +226,12 @@ def main():
         })
         with log.open("xb") as output:
             os.chmod(log, 0o600)
-            if stop.signum:
-                return 128 + stop.signum
-            print("{} is starting.\nOpen: http://{}:{}/\nRemote: ssh -N -L {}:127.0.0.1:{} user@server\n"
+            log_identity = guard.child_identity(log.name)
+            announced = emit("{} is starting.\nOpen: http://{}:{}/\nRemote: ssh -N -L {}:127.0.0.1:{} user@server\n"
                   "Press Ctrl-C to stop this GUI session.\nInternal log: {}\n"
                   "Security: no authentication/TLS; use localhost or SSH only.".format(
-                      args.label, args.url_host, args.host_port, args.host_port, args.host_port, log), flush=True)
-            if not stop.signum:
+                      args.label, args.url_host, args.host_port, args.host_port, args.host_port, log))
+            if not stop.signum and announced:
                 child = subprocess.Popen(
                     ["Rscript", "--no-save", "--no-restore", "--no-init-file", str(SERVER)],
                     stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
@@ -211,52 +244,60 @@ def main():
                 status = child.poll()
                 if status is not None:
                     if ready and status == 0:
-                        print("Seurat gadget finished.", flush=True)
                         result = 0
                     else:
-                        print("seurat-gadget: R/Shiny exited {} ({} readiness).".format(
-                            status, "after" if ready else "before"), file=sys.stderr, flush=True)
-                        log_tail(log)
+                        emit("seurat-gadget: R/Shiny exited {} ({} readiness).".format(
+                            status, "after" if ready else "before"), error=True)
+                        log_tail(log, guard, log_identity)
                         result = status if status and status > 0 else 1
                     break
                 if not ready:
                     if service_ready(opener, args.port, marker) and child.poll() is None and not stop.signum:
                         ready = True
-                        print("Seurat gadget is ready.", flush=True)
+                        if not emit("Seurat gadget is ready."):
+                            break
                     elif time.monotonic() >= deadline:
-                        print("seurat-gadget: R/Shiny readiness timeout after {} seconds.".format(args.timeout),
-                              file=sys.stderr, flush=True)
-                        log_tail(log)
+                        emit("seurat-gadget: R/Shiny readiness timeout after {} seconds.".format(args.timeout), error=True)
+                        log_tail(log, guard, log_identity)
                         break
                 time.sleep(0.05)
             if stop.signum:
                 result = 128 + stop.signum
     except (OSError, subprocess.SubprocessError, RuntimeError) as error:
-        print("seurat-gadget: {}".format(error), file=sys.stderr, flush=True)
+        emit("seurat-gadget: {}".format(error), error=True)
         if log is not None:
-            log_tail(log)
+            log_tail(log, guard, log_identity)
     finally:
+        errors = []
         try:
             stop_child(child)
         except (OSError, subprocess.SubprocessError, RuntimeError) as error:
-            print("seurat-gadget: cleanup failed: {}".format(error), file=sys.stderr, flush=True)
+            errors.append(str(error))
+        # If any process survived, retain its files rather than race its writes.
+        if guard is not None:
+            try:
+                if not errors:
+                    for name, expected in owned.items():
+                        try:
+                            guard.remove(name, expected, tree=True)
+                        except OSError as error:
+                            errors.append(str(error))
+                    for name in ("started", "started.tmp"):
+                        try:
+                            guard.remove(name)
+                        except OSError as error:
+                            errors.append(str(error))
+            finally:
+                guard.close()
+        if errors:
+            emit("seurat-gadget: cleanup failed; diagnostics retained: " + "; ".join(errors), error=True)
             result = 1
-        if root is not None:
-            # Each target was created beneath this invocation's private root.
-            # Retain only the diagnostic log; never scan shared /tmp.
-            for name in ("tmp", "home", "cache", "config"):
-                path = root / name
-                if path.is_symlink():
-                    path.unlink()
-                elif path.is_dir():
-                    shutil.rmtree(path)
-            for name in ("started", "started.tmp"):
-                (root / name).unlink(missing_ok=True)
-        if stop.signum:
-            print("Seurat gadget stopped.", flush=True)
-            if result != 1:
-                result = 128 + stop.signum
-    return result
+        elif stop.signum:
+            emit("Seurat gadget stopped.")
+            result = 128 + stop.signum
+        elif result == 0:
+            emit("Seurat gadget finished.")
+    return 1 if OUTPUT_FAILED and result == 0 else result
 
 
 if __name__ == "__main__":

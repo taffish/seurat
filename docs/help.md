@@ -1,4 +1,4 @@
-seurat 6.0.0-r1
+seurat 6.0.1-r1
 
 Purpose:
   Run Seurat R scripts, export objects/tables/plots or standalone HTML, and

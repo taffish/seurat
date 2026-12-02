@@ -7,7 +7,7 @@ if (length(args) > 1L || (length(args) == 1L && !args %in% c("-h", "--help", "-v
 }
 
 if (any(args %in% c("-h", "--help"))) {
-  cat("seurat-runtime-info 6.0.0-r1\n")
+  cat("seurat-runtime-info 6.0.1-r1\n")
   cat("\n")
   cat("Print bundled R, Seurat, SeuratObject, and selected runtime package versions.\n")
   cat("\n")
@@ -17,7 +17,7 @@ if (any(args %in% c("-h", "--help"))) {
 }
 
 if (any(args %in% c("-v", "--version"))) {
-  cat("seurat-runtime-info 6.0.0-r1\n")
+  cat("seurat-runtime-info 6.0.1-r1\n")
   quit(status = 0)
 }
 

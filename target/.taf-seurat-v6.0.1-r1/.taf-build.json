@@ -1,0 +1,6 @@
+{
+  "artifact": "taf-seurat-v6.0.1-r1",
+  "schema": "taffish.build/v1",
+  "source_sha256": "85e8f1169f3d9893116c2ed312ccec9dad9c27a6d2fd9a5e674eec61846aa48b",
+  "wrapper_sha256": "156529b5f1e97f4597021e3069cc44706ce47ab222106af120e54d547ab982c4"
+}

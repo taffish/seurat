@@ -2,7 +2,7 @@
 +++ b/DESCRIPTION
 @@ -1,5 +1,6 @@
  Package: RBioFormats
- Version: 1.12.0
+ Version: 1.14.0
 -BioFormats: 7.3.0
 +BioFormats: 8.5.0
 +TAFFISH-Reader: fixed offline OME Bio-Formats 8.5.0; downstream loader adaptation
